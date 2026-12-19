@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Block Blast Assistant</title>
+<meta name="claude:search" content="A helper for the Block Blast puzzle game. You pick a screenshot of the game, it reads the 8x8 board and the three blocks automatically, then draws the best placements as a numbered overlay on top of the screenshot, step by step. Warm cheese-yellow and wood-brown look.">
+<style>
+  :root{color-scheme:light dark}
+  *{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+  body{margin:0;background:linear-gradient(#b8874f,#a57340);color:#fff7e6;min-height:100vh;
+    font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  .wrap{max-width:480px;margin:0 auto;padding:14px 12px 40px}
+  h1{font-size:22px;margin:4px 0 12px}
+  .shot{display:block;background:linear-gradient(#ffd75a,#e9a91f);color:#3a2210;border-radius:16px;
+    padding:18px;cursor:pointer;box-shadow:0 5px 0 #a86f12;text-align:center}
+  .shot b{display:block;font-size:19px}.shot span{font-size:13px}
+  .shot:active{transform:translateY(3px);box-shadow:0 2px 0 #a86f12}
+  .shot.again{padding:10px;margin-top:14px}.shot.again b{font-size:15px}
+  .msg{font-size:14px;color:#f1dcbc;margin:10px 2px}
+  .tabs{display:flex;gap:6px;margin:12px 0 8px}
+  .tabs button{flex:1;border:0;border-radius:10px;padding:10px 4px;font:700 14px system-ui,sans-serif;
+    background:#6b4527;color:#fff7e6;cursor:pointer;min-height:44px}
+  .tabs button.on{background:#5fd38d;color:#0d2b18}
+  .info{background:#2f1b13;border-radius:12px;padding:10px 12px;font-size:15px;margin-bottom:8px}
+  .info b{color:#ffe27a}
+  [hidden]{display:none!important}
+  #closeBtn{display:none;border:0;border-radius:12px;background:#2f1b13;color:#fff7e6;font:700 15px system-ui,sans-serif;
+    padding:0 16px;min-height:44px;cursor:pointer}
+  .app #closeBtn{display:block}
+  .app .shot{display:none!important}
+  .app .bar{display:flex;justify-content:space-between;align-items:center;gap:8px}
+  .app h1{margin:0}
+  canvas{width:100%;display:block;border-radius:14px;box-shadow:0 4px 18px rgba(0,0,0,.3)}
+  .warn{background:#7a2a20;border-radius:12px;padding:10px 12px;font-size:14px;margin-bottom:8px}
+  @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar"><h1>Block Blast Assistant</h1><button id="closeBtn" type="button">Tutup</button></div>
+  <label class="shot" id="pick" for="shotIn">
+    <b>Pilih screenshot game</b>
+    <span>Papan &amp; blok dibaca otomatis, rekomendasi digambar di atas screenshot.</span>
+  </label>
+  <input type="file" id="shotIn" accept="image/*" hidden>
+  <div class="msg" id="msg"></div>
+  <div id="out" hidden>
+    <div id="warn"></div>
+    <div class="tabs" id="tabs"></div>
+    <div class="info" id="info"></div>
+    <canvas id="cv"></canvas>
+    <label class="shot again" for="shotIn"><b>Screenshot berikutnya</b></label>
+  </div>
+</div>
+<script>
+{
+/* ===== SOLVER CORE ===== */
+const N = 8;
+function normShape(cells){ // cells: [[r,c]...] -> normalized
+  if(!cells.length) return [];
+  const mr=Math.min(...cells.map(x=>x[0])), mc=Math.min(...cells.map(x=>x[1]));
+  return cells.map(([r,c])=>[r-mr,c-mc]).sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+}
+function canPlace(g,shape,r,c){
+  for(const [dr,dc] of shape){const rr=r+dr,cc=c+dc;
+    if(rr<0||cc<0||rr>=N||cc>=N||g[rr*N+cc]) return false;}
+  return true;
+}
+function place(g,shape,r,c){ // returns {g, rows, cols}
+  const h=g.slice();
+  for(const [dr,dc] of shape) h[(r+dr)*N+c+dc]=1;
+  const rows=[],cols=[];
+  for(let i=0;i<N;i++){let fr=1,fc=1;
+    for(let j=0;j<N;j++){ if(!h[i*N+j]) fr=0; if(!h[j*N+i]) fc=0; }
+    if(fr) rows.push(i); if(fc) cols.push(i);}
+  for(const i of rows) for(let j=0;j<N;j++) h[i*N+j]=0;
+  for(const i of cols) for(let j=0;j<N;j++) h[j*N+i]=0;
+  return {g:h,rows,cols};
+}
+const PROBE = [ // shapes that should still fit afterwards
+  [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,0],[2,1],[2,2]],
+  [[0,0],[0,1],[0,2],[0,3],[0,4]],
+  [[0,0],[1,0],[2,0],[3,0],[4,0]],
+  [[0,0],[0,1],[1,0],[1,1]],
+  [[0,0],[1,0],[2,0],[2,1],[2,2]],
+];
+function evalBoard(g){
+  let empty=0,holes=0,trans=0;
+  for(let r=0;r<N;r++)for(let c=0;c<N;c++){
+    const v=g[r*N+c];
+    if(!v){empty++;
+      let blocked=0;
+      if(r===0||g[(r-1)*N+c])blocked++; if(r===N-1||g[(r+1)*N+c])blocked++;
+      if(c===0||g[r*N+c-1])blocked++; if(c===N-1||g[r*N+c+1])blocked++;
+      if(blocked===4)holes++; else if(blocked===3)holes+=0.35;
+    }
+    if(c<N-1&&v!==g[r*N+c+1])trans++;
+    if(r<N-1&&v!==g[(r+1)*N+c])trans++;
+  }
+  let fits=0;
+  for(const s of PROBE){let ok=0;
+    for(let r=0;r<N&&!ok;r++)for(let c=0;c<N&&!ok;c++) if(canPlace(g,s,r,c)) ok=1;
+    fits+=ok;}
+  return empty*2 - holes*14 - trans*1.2 + fits*10;
+}
+function permutations(n){
+  const out=[];const a=[...Array(n).keys()];
+  const go=(k)=>{if(k===n){out.push(a.slice());return;}
+    for(let i=k;i<n;i++){[a[k],a[i]]=[a[i],a[k]];go(k+1);[a[k],a[i]]=[a[i],a[k]];}};
+  go(0);return out;
+}
+function solve(board,pieces){
+  // pieces: array of shapes (non-empty). Returns best plan.
+  const idx=pieces.map((p,i)=>i);
+  const seen=new Set();const orders=[];
+  for(const o of permutations(idx.length)){
+    const key=o.map(i=>JSON.stringify(pieces[i])).join('|');
+    if(!seen.has(key)){seen.add(key);orders.push(o);}
+  }
+  let best=null;
+  const dfs=(g,order,k,steps,lines,combo)=>{
+    if(k===order.length){
+      const sc=lines*60+combo*25+evalBoard(g);
+      if(!best||sc>best.score||(best.placed<k)) best={score:sc,steps:steps.slice(),final:g,placed:k,lines};
+      return true;
+    }
+    const s=pieces[order[k]];let any=false;
+    for(let r=0;r<N;r++)for(let c=0;c<N;c++){
+      if(!canPlace(g,s,r,c))continue;any=true;
+      const p=place(g,s,r,c);const n=p.rows.length+p.cols.length;
+      steps.push({piece:order[k],r,c,rows:p.rows,cols:p.cols,before:g,after:p.g});
+      dfs(p.g,order,k+1,steps,lines+n,combo+(n>1?n*n:0)+(n>0&&lines>0?1:0));
+      steps.pop();
+    }
+    if(!any){ // dead end: record partial
+      const sc=-100000+k*10000+lines*60+evalBoard(g);
+      if(!best||(best.placed<k)||(best.placed===k&&sc>best.score))
+        best={score:sc,steps:steps.slice(),final:g,placed:k,lines};
+    }
+    return any;
+  };
+  for(const o of orders) dfs(board.slice(),o,0,[],0,0);
+  return best;
+}
+function detectFromPixels(d,W,H){
+  const px=(x,y)=>{const i=(y*W+x)*4;return [d[i],d[i+1],d[i+2]];};
+  const lum=(r,g,b)=>0.299*r+0.587*g+0.114*b;
+  // page background = median colour of the left & right edge strips
+  const edge=[];for(let y=0;y<H;y+=2)for(const x of [3,6,W-4,W-7])edge.push(px(x,y));
+  const emed=i=>edge.map(p=>p[i]).sort((a,b)=>a-b)[edge.length>>1];
+  const PG=[emed(0),emed(1),emed(2)];
+  const ft=(r,g,b)=>[r-g,g-b,lum(r,g,b)];const FP=ft(...PG);
+  // "not page background" = differs in hue or brightness (works for any theme / texture)
+  const notBg=(r,g,b)=>{const f=ft(r,g,b);return Math.hypot(f[0]-FP[0],f[1]-FP[1],f[2]-FP[2])>38;};
+  const longest=(arr,thr)=>{let best=[0,-1],s=-1,gap=0;
+    for(let i=0;i<=arr.length;i++){const ok=i<arr.length&&arr[i]>thr;
+      if(ok){if(s<0)s=i;gap=0;}
+      else if(s>=0){gap++;if(gap>Math.max(4,arr.length*0.01)||i===arr.length){const e=i-gap;if(e-s>best[1]-best[0])best=[s,e];s=-1;gap=0;}}}
+    return best;};
+  // the board is the tallest band of rows that are mostly non-background
+  const rowC=new Array(H).fill(0);
+  for(let y=0;y<H;y++)for(let x=0;x<W;x+=2){const [r,g,b]=px(x,y);if(notBg(r,g,b))rowC[y]+=2;}
+  let [y0,y1]=longest(rowC,W*0.6);
+  const colIn=new Array(W).fill(0);
+  for(let y=y0;y<=y1;y+=2)for(let x=0;x<W;x++){const [r,g,b]=px(x,y);if(notBg(r,g,b))colIn[x]+=2;}
+  let [x0,x1]=longest(colIn,(y1-y0)*0.6);
+  if(y1-y0<W*0.3||x1-x0<W*0.3) return null;
+  // make square
+  const size=Math.min(x1-x0,y1-y0);
+  const cs=size/8;
+  const board=new Array(64).fill(0);
+  for(let r=0;r<8;r++)for(let c=0;c<8;c++){
+    let s=0,n=0;
+    for(let yy=-0.2;yy<=0.2;yy+=0.1)for(let xx=-0.2;xx<=0.2;xx+=0.1){
+      const x=Math.round(x0+(c+0.5+xx)*cs),y=Math.round(y0+(r+0.5+yy)*cs);
+      const [R,G,B]=px(x,y);s+=lum(R,G,B);n++;}
+    board[r*8+c]=s/n;
+  }
+  // per-cell average colour
+  const cols=[];
+  for(let r=0;r<8;r++)for(let c=0;c<8;c++){
+    let R=0,G=0,B=0,n=0;
+    for(let yy=-0.22;yy<=0.22;yy+=0.055)for(let xx=-0.22;xx<=0.22;xx+=0.055){
+      const p=px(Math.round(x0+(c+0.5+xx)*cs),Math.round(y0+(r+0.5+yy)*cs));R+=p[0];G+=p[1];B+=p[2];n++;}
+    cols.push([R/n,G/n,B/n]);
+  }
+  const cd=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
+  // empty cells all share one colour and are darker than the page: find that cluster
+  const bgCol=(()=>{const e=[];for(let y=0;y<H;y+=2)for(const x of [3,6,W-4,W-7])e.push(px(x,y));
+    const m=i=>e.map(p=>p[i]).sort((a,b)=>a-b)[e.length>>1];return [m(0),m(1),m(2)];})();
+  let ref=null,bestScore=-1;
+  for(const c of cols){
+    const members=cols.filter(o=>cd(o,c)<22).length;
+    const darker=lum(...bgCol)-lum(...c);
+    const sc=members+(darker>10?100:0)-lum(...c)*0.01;
+    if(sc>bestScore){bestScore=sc;ref=c;}
+  }
+  const refs=cols.filter(o=>cd(o,ref)<22);
+  const em=[0,1,2].map(i=>refs.reduce((s,o)=>s+o[i],0)/refs.length);
+  for(let i=0;i<64;i++) board[i]=cd(cols[i],em)>38?1:0;
+  // tray
+  const ty0=Math.round(y0+size+cs*0.6),ty1=Math.min(H-1,Math.round(y0+size+cs*4.2));
+  // background colour of the tray = median of a strip just under the board
+  const bgs=[];for(let x=x0;x<x0+size;x+=3){const p=px(x,Math.min(H-1,ty0));bgs.push(p);}
+  const med=i=>bgs.map(p=>p[i]).sort((a,b)=>a-b)[bgs.length>>1];
+  const BG=[med(0),med(1),med(2)];
+  // compare in a hue-aware space (r-g, g-b, brightness) so red vs brown is clear
+  const feat=(r,g,b)=>[r-g,g-b,lum(r,g,b)];const FB=feat(...BG);
+  const bright=(r,g,b)=>{const f=feat(r,g,b);
+    // different hue -> piece (shadows keep the background hue, only darker)
+    return Math.hypot(f[0]-FB[0],f[1]-FB[1])>45||f[2]-FB[2]>45;};
+  const unit0=cs*0.442;
+  const pieces=[];
+  for(let k=0;k<3;k++){
+    const sx0=Math.round(x0+k*size/3),sx1=Math.round(x0+(k+1)*size/3);
+    // rows with piece pixels; keep the biggest vertical run (ignores stray UI below/above)
+    const rc=[];for(let y=ty0;y<=ty1;y++){let n=0;for(let x=sx0;x<sx1;x++){const [r,g,b]=px(x,y);if(bright(r,g,b))n++;}rc.push(n);}
+    const minRow=Math.max(2,unit0*0.25),gapMax=unit0*0.5;
+    let runs=[],cur=null,gap=0;
+    rc.forEach((n,i)=>{if(n>=minRow){if(!cur)cur={a:i,b:i,sum:0};cur.b=i;cur.sum+=n;gap=0;}
+      else if(cur){gap++;if(gap>gapMax){runs.push(cur);cur=null;gap=0;}}});
+    if(cur)runs.push(cur);
+    runs=runs.filter(r=>(r.b-r.a+1)<=unit0*5.6);
+    let bx0=1e9,bx1=-1,by0=1e9,by1=-1,cnt=0;
+    if(runs.length){const R=runs.reduce((m,r)=>r.sum>m.sum?r:m);
+      for(let y=ty0+R.a;y<=ty0+R.b;y++)for(let x=sx0;x<sx1;x++){const [r,g,b]=px(x,y);
+        if(bright(r,g,b)){cnt++;if(x<bx0)bx0=x;if(x>bx1)bx1=x;if(y<by0)by0=y;if(y>by1)by1=y;}}}
+    if(cnt<unit0*unit0*0.5){pieces.push({cells:[],box:null});continue;}
+    const nc=Math.max(1,Math.min(5,Math.round((bx1-bx0+1)/unit0)));
+    const nr=Math.max(1,Math.min(5,Math.round((by1-by0+1)/unit0)));
+    const uw=(bx1-bx0+1)/nc,uh=(by1-by0+1)/nr;
+    const cells=[];
+    for(let r=0;r<nr;r++)for(let c=0;c<nc;c++){
+      let h=0,n=0;
+      for(let yy=0.25;yy<=0.75;yy+=0.125)for(let xx=0.25;xx<=0.75;xx+=0.125){
+        const [R,G,B]=px(Math.round(bx0+(c+xx)*uw),Math.round(by0+(r+yy)*uh));
+        if(bright(R,G,B))h++;n++;}
+      if(h/n>0.4)cells.push([r,c]);
+    }
+    pieces.push({cells,box:[bx0,by0,bx1,by1]});
+  }
+  return {board,pieces,box:[x0,y0,size]};
+}
+const $=s=>document.querySelector(s);
+const COLORS=['#2ee07a','#3fb6ff','#ff5ad1'];
+let S=null; // {img,W,H,res,pieces,map,best,step}
+
+function readImage(file){readSrc(URL.createObjectURL(file));}
+function readSrc(url){
+  $('#msg').textContent='Membaca screenshot…';
+  const img=new Image();
+  img.onload=()=>{
+    const W=540,H=Math.round(img.height*W/img.width);
+    const cv=document.createElement('canvas');cv.width=W;cv.height=H;
+    const cx=cv.getContext('2d',{willReadFrequently:true});cx.drawImage(img,0,0,W,H);
+    let res=null;try{res=detectFromPixels(cx.getImageData(0,0,W,H).data,W,H);}catch(e){}
+    if(!res){$('#out').hidden=true;$('#pick').hidden=false;
+      $('#msg').textContent='Papan tidak terdeteksi. Pakai screenshot penuh dari layar game.';return;}
+    const pieces=[],map=[];
+    res.pieces.forEach((p,k)=>{if(p.cells.length){pieces.push(normShape(p.cells));map.push(k);}});
+    if(!pieces.length){$('#msg').textContent='Blok di bawah papan tidak terbaca.';return;}
+    $('#msg').textContent='Menghitung…';
+    setTimeout(()=>{
+      const best=solve(res.board,pieces);
+      S={img,W,H,res,pieces,map,best,step:0};
+      $('#msg').textContent='';$('#pick').hidden=true;$('#out').hidden=false;
+      const w=$('#warn');
+      if(best.placed<pieces.length){w.className='warn';
+        w.textContent=`Hanya ${best.placed} dari ${pieces.length} blok yang muat. Ini urutan yang paling lama bertahan.`;}
+      else if(pieces.length<3){w.className='warn';
+        w.textContent=`Terbaca ${pieces.length} blok di bawah papan. Kalau di game ada lebih banyak, berarti ada blok yang terlewat.`;}
+      else{w.className='';w.textContent='';}
+      $('#tabs').innerHTML=best.steps.map((s,i)=>`<button data-i="${i}">Langkah ${i+1}</button>`).join('')+
+        (best.steps.length?'<button data-i="-1">Hasil</button>':'');
+      draw();window.scrollTo({top:0,behavior:'smooth'});
+    },30);
+  };
+  img.onerror=()=>{$('#msg').textContent='Gambar tidak bisa dibuka.';};
+  img.src=url;
+}
+
+function rr(cx,x,y,w,h,r){cx.beginPath();cx.roundRect?cx.roundRect(x,y,w,h,r):cx.rect(x,y,w,h);}
+
+function draw(){
+  const {img,W,H,res,best,pieces,map}=S;const k=S.step;
+  document.querySelectorAll('#tabs button').forEach(b=>b.classList.toggle('on',+b.dataset.i===k));
+  const sc=2,cv=$('#cv');cv.width=W*sc;cv.height=H*sc;
+  const cx=cv.getContext('2d');cx.scale(sc,sc);cx.drawImage(img,0,0,W,H);
+  const [x0,y0,size]=res.box;const cs=size/8;
+  const st=k>=0?best.steps[k]:null;
+  const state=st?st.before:best.final;
+  const redraw=k!==0; // board differs from screenshot after step 1
+  // dim everything except board + tray
+  if(redraw){
+    cx.fillStyle='#2f1b13';rr(cx,x0-3,y0-3,size+6,size+6,8);cx.fill();
+    for(let r=0;r<8;r++)for(let c=0;c<8;c++){
+      const x=x0+c*cs+2,y=y0+r*cs+2,w=cs-4;
+      cx.fillStyle=state[r*8+c]?'#f7c437':'#45291f';rr(cx,x,y,w,w,5);cx.fill();
+      if(state[r*8+c]){cx.fillStyle='rgba(0,0,0,.15)';cx.fillRect(x,y+w-4,w,4);}
+    }
+  }
+  if(st){
+    const col=COLORS[k%3];
+    // cleared lines
+    cx.lineWidth=4;cx.strokeStyle='#ff3b30';
+    st.rows.forEach(r=>{rr(cx,x0+2,y0+r*cs+2,size-4,cs-4,6);cx.stroke();});
+    st.cols.forEach(c=>{rr(cx,x0+c*cs+2,y0+2,cs-4,size-4,6);cx.stroke();});
+    // piece
+    const sh=pieces[st.piece];
+    sh.forEach(([dr,dc])=>{
+      const x=x0+(st.c+dc)*cs+3,y=y0+(st.r+dr)*cs+3,w=cs-6;
+      cx.fillStyle=col+'dd';rr(cx,x,y,w,w,6);cx.fill();
+      cx.lineWidth=3;cx.strokeStyle='#fff';rr(cx,x,y,w,w,6);cx.stroke();
+    });
+    const [fr,fc]=sh[0];
+    const bx=x0+(st.c+fc)*cs+cs/2,by=y0+(st.r+fr)*cs+cs/2;
+    cx.fillStyle='#fff';cx.beginPath();cx.arc(bx,by,cs*0.28,0,7);cx.fill();
+    cx.fillStyle='#111';cx.font=`800 ${Math.round(cs*0.36)}px system-ui,sans-serif`;
+    cx.textAlign='center';cx.textBaseline='middle';cx.fillText(String(k+1),bx,by+1);
+    // tray piece to use
+    const tb=res.pieces[map[st.piece]].box;
+    if(tb){const p=10;cx.lineWidth=4;cx.strokeStyle=col;rr(cx,tb[0]-p,tb[1]-p,tb[2]-tb[0]+2*p,tb[3]-tb[1]+2*p,12);cx.stroke();
+      cx.fillStyle=col;cx.beginPath();cx.arc(tb[0]-p,tb[1]-p,13,0,7);cx.fill();
+      cx.fillStyle='#111';cx.font='800 15px system-ui,sans-serif';cx.fillText(String(k+1),tb[0]-p,tb[1]-p+1);}
+    // used tray pieces from earlier steps: grey out
+    best.steps.slice(0,k).forEach(s=>{const b=res.pieces[map[s.piece]].box;
+      if(b){cx.fillStyle='rgba(60,35,20,.75)';cx.fillRect(b[0]-6,b[1]-6,b[2]-b[0]+12,b[3]-b[1]+12);}});
+    const n=st.rows.length+st.cols.length;
+    const parts=[];if(st.rows.length)parts.push('baris '+st.rows.map(x=>x+1).join(', '));
+    if(st.cols.length)parts.push('kolom '+st.cols.map(x=>x+1).join(', '));
+    $('#info').innerHTML=`<b>Langkah ${k+1}:</b> taruh blok yang dilingkari ke posisi berwarna.`+
+      (n?` Menghapus <b>${parts.join(' + ')}</b>.`:'');
+  }else{
+    $('#info').innerHTML=`<b>Hasil akhir</b> setelah semua langkah. Total <b>${best.lines}</b> garis terhapus.`;
+  }
+}
+$('#cv').addEventListener('click',()=>{if(!S)return;const n=S.best.steps.length;
+  S.step=S.step<0?0:(S.step+1<n?S.step+1:-1);draw();});
+$('#tabs').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;S.step=+b.dataset.i;draw();});
+window.bbAnalyzeUrl=u=>readSrc(u);
+const APP=/[?&]app=1/.test(location.search)&&window.Android;
+if(APP){document.body.classList.add('app');
+  $('#closeBtn').addEventListener('click',()=>{try{Android.close();}catch(e){}});}
+$('#shotIn').addEventListener('change',e=>{const f=e.target.files[0];if(f)readImage(f);e.target.value='';});
+addEventListener('paste',e=>{const it=[...(e.clipboardData?.items||[])].find(i=>i.type.startsWith('image/'));if(it)readImage(it.getAsFile());});
+addEventListener('dragover',e=>e.preventDefault());
+addEventListener('drop',e=>{e.preventDefault();const f=e.dataTransfer.files[0];if(f&&f.type.startsWith('image/'))readImage(f);});
+}
+</script>
+</body>
+</html>
