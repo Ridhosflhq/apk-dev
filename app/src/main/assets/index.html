@@ -189,13 +189,15 @@ function detectFromPixels(d,W,H){
   // empty cells all share one colour and are darker than the page: find that cluster
   const bgCol=(()=>{const e=[];for(let y=0;y<H;y+=2)for(const x of [3,6,W-4,W-7])e.push(px(x,y));
     const m=i=>e.map(p=>p[i]).sort((a,b)=>a-b)[e.length>>1];return [m(0),m(1),m(2)];})();
-  let ref=null,bestScore=-1;
+  // empty cells = the darkest colour that repeats on the board (pieces are brighter than empty slots)
+  let ref=null,bestL=1e9,fallback=null,fbL=1e9;
   for(const c of cols){
+    const L=lum(...c);
+    if(L<fbL){fbL=L;fallback=c;}
     const members=cols.filter(o=>cd(o,c)<22).length;
-    const darker=lum(...bgCol)-lum(...c);
-    const sc=members+(darker>10?100:0)-lum(...c)*0.01;
-    if(sc>bestScore){bestScore=sc;ref=c;}
+    if(members>=2&&L<bestL){bestL=L;ref=c;}
   }
+  if(!ref)ref=fallback;
   const refs=cols.filter(o=>cd(o,ref)<22);
   const em=[0,1,2].map(i=>refs.reduce((s,o)=>s+o[i],0)/refs.length);
   for(let i=0;i<64;i++) board[i]=cd(cols[i],em)>38?1:0;
