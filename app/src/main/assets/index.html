@@ -174,24 +174,50 @@ function permutations(n){
     for(let i=k;i<n;i++){[a[k],a[i]]=[a[i],a[k]];go(k+1);[a[k],a[i]]=[a[i],a[k]];}};
   go(0);return out;
 }
+/* ---- risk: empty cells that no common piece (3+ cells) can ever cover ---- */
+const COMMON_SRC=[
+ ['###'],['#','#','#'],['####'],['#','#','#','#'],['#####'],['#','#','#','#','#'],
+ ['##','#.'],['##','.#'],['#.','##'],['.#','##'],
+ ['##','##'],['###','###'],['##','##','##'],['###','###','###'],
+ ['###','#..'],['###','..#'],['#..','###'],['..#','###'],
+ ['##','#.','#.'],['##','.#','.#'],['#.','#.','##'],['.#','.#','##'],
+ ['###','.#.'],['.#.','###'],['#.','##','#.'],['.#','##','.#'],
+ ['.##','##.'],['##.','.##'],['#.','##','.#'],['.#','##','#.'],
+ ['###','#..','#..'],['###','..#','..#'],['#..','#..','###'],['..#','..#','###'],
+];
+const COMMON=COMMON_SRC.map(rows=>{const c=[];rows.forEach((row,r)=>[...row].forEach((ch,k)=>{if(ch==='#')c.push([r,k]);}));return c;});
+// every placement of every common shape as a list of cell indexes
+const PLACEMENTS=[];
+COMMON.forEach((sh,si)=>{const h=Math.max(...sh.map(x=>x[0]))+1,w=Math.max(...sh.map(x=>x[1]))+1;
+  for(let r=0;r+h<=N;r++)for(let c=0;c+w<=N;c++)PLACEMENTS.push({si,cells:sh.map(([dr,dc])=>(r+dr)*N+c+dc)});});
+function riskInfo(g){
+  // cov[i] = size of the biggest common piece that can still cover cell i (0 = none)
+  const cov=new Uint8Array(64);const fit=new Uint8Array(COMMON.length);
+  for(const p of PLACEMENTS){let ok=1;for(const i of p.cells)if(g[i]){ok=0;break;}
+    if(ok){fit[p.si]=1;const n=p.cells.length;for(const i of p.cells)if(cov[i]<n)cov[i]=n;}}
+  const dead=[],fragile=[];
+  for(let i=0;i<64;i++)if(!g[i]){if(!cov[i])dead.push(i);else if(cov[i]<=3)fragile.push(i);}
+  let fits=0;for(const f of fit)fits+=f;
+  return {dead,fragile,fits};
+}
 function solve(board,pieces,mode){
   const setup=mode!=='combo';
-  // clean: fewest blocks left & no gaps; combo: most lines + combo bonus
   const leaf=(g,lines,combo)=>setup
     ? setupScore(g)+lines*15
     : lines*60+combo*25+evalBoard(g);
-  // pieces: array of shapes (non-empty). Returns best plan.
   const idx=pieces.map((p,i)=>i);
   const seen=new Set();const orders=[];
   for(const o of permutations(idx.length)){
     const key=o.map(i=>JSON.stringify(pieces[i])).join('|');
     if(!seen.has(key)){seen.add(key);orders.push(o);}
   }
-  let best=null;
+  // phase 1: cheap score for every full plan, keep the best few hundred
+  let cands=[],partial=null;
+  const trim=()=>{cands.sort((a,b)=>b.score-a.score);cands.length=Math.min(cands.length,300);};
   const dfs=(g,order,k,steps,lines,combo)=>{
     if(k===order.length){
-      const sc=leaf(g,lines,combo);
-      if(!best||sc>best.score||(best.placed<k)) best={score:sc,steps:steps.slice(),final:g,placed:k,lines};
+      cands.push({score:leaf(g,lines,combo),steps:steps.slice(),final:g,placed:k,lines});
+      if(cands.length>3000)trim();
       return true;
     }
     const s=pieces[order[k]];let any=false;
@@ -202,14 +228,21 @@ function solve(board,pieces,mode){
       dfs(p.g,order,k+1,steps,lines+n,combo+(n>1?n*n:0)+(n>0&&lines>0?1:0));
       steps.pop();
     }
-    if(!any){ // dead end: record partial
+    if(!any){
       const sc=-100000+k*10000+leaf(g,lines,0);
-      if(!best||(best.placed<k)||(best.placed===k&&sc>best.score))
-        best={score:sc,steps:steps.slice(),final:g,placed:k,lines};
+      if(!partial||partial.placed<k||(partial.placed===k&&sc>partial.score))
+        partial={score:sc,steps:steps.slice(),final:g,placed:k,lines};
     }
     return any;
   };
   for(const o of orders) dfs(board.slice(),o,0,[],0,0);
+  if(!cands.length){if(partial)partial.risk=riskInfo(partial.final);return partial;}
+  // phase 2: re-rank by risk — dead cells (unreachable pockets) are heavily punished
+  trim();
+  let best=null;
+  for(const c of cands){const R=riskInfo(c.final);
+    const sc=c.score-R.dead.length*45-R.fragile.length*15+R.fits*3;
+    if(!best||sc>best.score2){best=c;best.score2=sc;best.risk=R;}}
   return best;
 }
 function detectFromPixels(d,W,H){
@@ -417,6 +450,12 @@ function draw(){
     $('#info').innerHTML=`<b>Langkah ${k+1}:</b> taruh blok yang dilingkari ke posisi berwarna.`+
       (n?` Menghapus <b>${parts.join(' + ')}</b>.`:'');
   }else{
+    const dead=(best.risk||riskInfo(best.final)).dead;
+    cx.strokeStyle='#ff3b30';cx.lineWidth=4;
+    const fragile=(best.risk||riskInfo(best.final)).fragile;
+    const cross=(i,col)=>{const r=Math.floor(i/8),c=i%8,x=x0+c*cs,y=y0+r*cs,m=cs*0.3;cx.strokeStyle=col;
+      cx.beginPath();cx.moveTo(x+m,y+m);cx.lineTo(x+cs-m,y+cs-m);cx.moveTo(x+cs-m,y+m);cx.lineTo(x+m,y+cs-m);cx.stroke();};
+    dead.forEach(i=>cross(i,'#ff3b30'));fragile.forEach(i=>cross(i,'#ffb020'));
     const ch=findChannels(best.final).sort((a,b)=>b.cells.length-a.cells.length);
     cx.setLineDash([6,4]);cx.lineWidth=3;cx.strokeStyle='#ffe27a';
     ch.forEach(k=>k.cells.forEach(([r,c])=>{rr(cx,x0+c*cs+4,y0+r*cs+4,cs-8,cs-8,6);cx.stroke();}));
@@ -425,6 +464,9 @@ function draw(){
     if(ch.length){const k=ch[0],L=k.cells.length;
       if(L>=2)txt+=` <br>Celah siap (garis putus-putus): tunggu blok <b>garis ${Math.min(L,5)} ${k.dir==='v'?'tegak':'mendatar'}</b> di ${k.dir==='v'?'kolom':'baris'} ${k.idx+1} untuk menghapus <b>${Math.min(L,5)} garis sekaligus</b>.`;
       else txt+=` <br><b>${ch.length} garis</b> tinggal kurang 1 kotak (garis putus-putus). Blok berikutnya yang mengisi kotak itu langsung menghapusnya.`;}
+    if(dead.length)txt+=` <br><b style="color:#ff8a80">${dead.length} kotak mati</b> (tanda X): hanya bisa diisi blok 1–2 kotak, yang jarang muncul.`;
+    if(fragile.length)txt+=` <br><b style="color:#ffc966">${fragile.length} kotak rawan</b> (X oranye): hanya muat blok kecil 3 kotak.`;
+    if(!dead.length&&!fragile.length)txt+=' <br>Tidak ada kotak mati atau rawan: semua kotak kosong masih bisa dijangkau blok besar.';
     $('#info').innerHTML=txt;
   }
 }
