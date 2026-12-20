@@ -52,7 +52,7 @@
   <div class="msg" id="msg"></div>
   <div id="out" hidden>
     <div class="modes" id="modes">
-      <button data-m="clean" type="button">Bersihkan papan</button>
+      <button data-m="setup" type="button">Siapkan combo</button>
       <button data-m="combo" type="button">Kejar combo</button>
     </div>
     <div class="mhint" id="mhint"></div>
@@ -118,6 +118,56 @@ function emptyCount(g){let n=0;for(let i=0;i<64;i++)if(!g[i])n++;return n;}
 function holeCount(g){let h=0;for(let r=0;r<N;r++)for(let c=0;c<N;c++){if(g[r*N+c])continue;
   const b=(r===0||g[(r-1)*N+c])+(r===N-1||g[(r+1)*N+c])+(c===0||g[r*N+c-1])+(c===N-1||g[r*N+c+1]);
   if(b>=4)h++;else if(b===3)h+=0.4;}return h;}
+/* ---- "Siapkan combo": build near-full lines that share one straight gap ---- */
+function findChannels(g){
+  // a channel = straight run of empty cells where every crossing line is full except that cell
+  const out=[];
+  for(let c=0;c<N;c++){let run=[];               // vertical channel in column c (rows ready)
+    const flush=()=>{if(run.length)out.push({dir:'v',idx:c,cells:run.map(r=>[r,c])});run=[];};
+    for(let r=0;r<N;r++){
+      let f=0;for(let j=0;j<N;j++)f+=g[r*N+j];
+      if(!g[r*N+c]&&f===N-1)run.push(r);else flush();}
+    flush();}
+  for(let r=0;r<N;r++){let run=[];               // horizontal channel in row r (columns ready)
+    const flush=()=>{if(run.length)out.push({dir:'h',idx:r,cells:run.map(c=>[r,c])});run=[];};
+    for(let c=0;c<N;c++){
+      let f=0;for(let i=0;i<N;i++)f+=g[i*N+c];
+      if(!g[r*N+c]&&f===N-1)run.push(c);else flush();}
+    flush();}
+  return out;
+}
+function setupScore(g){
+  const ch=findChannels(g);const inCh=new Set();let chScore=0;
+  for(const k of ch){const L=k.cells.length;
+    chScore+=Math.min(L,5)**2*14+Math.max(0,L-5)*20;   // 1x2..1x5 pieces drop in and clear L lines
+    k.cells.forEach(([r,c])=>inCh.add(r*N+c));}
+  // rows/cols that are nearly full (1-2 gaps) are good preparation even without a clean channel
+  let near=0;
+  for(let i=0;i<N;i++){let fr=0,fc=0;for(let j=0;j<N;j++){fr+=g[i*N+j];fc+=g[j*N+i];}
+    if(fr===N-1)near+=6;else if(fr===N-2)near+=2;
+    if(fc===N-1)near+=6;else if(fc===N-2)near+=2;}
+  // holes that are NOT part of a planned channel are bad
+  let holes=0,trans=0;
+  for(let r=0;r<N;r++)for(let c=0;c<N;c++){const v=g[r*N+c];
+    if(!v&&!inCh.has(r*N+c)){
+      const b=(r===0||g[(r-1)*N+c])+(r===N-1||g[(r+1)*N+c])+(c===0||g[r*N+c-1])+(c===N-1||g[r*N+c+1]);
+      if(b>=4)holes++;else if(b===3)holes+=0.4;}
+    if(c<N-1&&v!==g[r*N+c+1])trans++;
+    if(r<N-1&&v!==g[(r+1)*N+c])trans++;}
+  // must still survive: big pieces should fit somewhere
+  let fits=0;
+  for(const s of PROBE){let ok=0;
+    for(let r=0;r<N&&!ok;r++)for(let c=0;c<N&&!ok;c++)if(canPlace(g,s,r,c))ok=1;
+    fits+=ok;}
+  // "well": keep one column (or row) open while filling the lines across it
+  const rowF=[],colF=[];
+  for(let i=0;i<N;i++){let fr=0,fc=0;for(let j=0;j<N;j++){fr+=g[i*N+j];fc+=g[j*N+i];}rowF.push(fr);colF.push(fc);}
+  let well=0;
+  for(let c=0;c<N;c++){let sc=0;for(let r=0;r<N;r++)if(!g[r*N+c]&&rowF[r]>=4)sc+=rowF[r]**2;well=Math.max(well,sc);}
+  for(let r=0;r<N;r++){let sc=0;for(let c=0;c<N;c++)if(!g[r*N+c]&&colF[c]>=4)sc+=colF[c]**2;well=Math.max(well,sc);}
+  const empty=emptyCount(g);
+  return well*0.35+chScore+near-holes*22-trans*0.7+fits*16+(fits<3?-60:0)+empty*0.6;
+}
 function permutations(n){
   const out=[];const a=[...Array(n).keys()];
   const go=(k)=>{if(k===n){out.push(a.slice());return;}
@@ -125,10 +175,10 @@ function permutations(n){
   go(0);return out;
 }
 function solve(board,pieces,mode){
-  const clean=mode==='clean';
+  const setup=mode!=='combo';
   // clean: fewest blocks left & no gaps; combo: most lines + combo bonus
-  const leaf=(g,lines,combo)=>clean
-    ? evalBoard(g)+emptyCount(g)*8-holeCount(g)*12+lines*5
+  const leaf=(g,lines,combo)=>setup
+    ? setupScore(g)+lines*15
     : lines*60+combo*25+evalBoard(g);
   // pieces: array of shapes (non-empty). Returns best plan.
   const idx=pieces.map((p,i)=>i);
@@ -293,8 +343,9 @@ function readSrc(url){
 }
 
 
-let MODE='clean';try{MODE=localStorage.getItem('bbMode')||'clean';}catch(e){}
-const MH={clean:'Prioritas: sisa blok sesedikit mungkin dan tanpa celah sempit, supaya papan lega untuk blok apa pun.',
+let MODE='setup';try{MODE=localStorage.getItem('bbMode')||'setup';}catch(e){}
+if(MODE!=='combo')MODE='setup';
+const MH={setup:'Prioritas: susun banyak garis yang hampir penuh dengan satu celah lurus, supaya nanti satu blok garis bisa menghapus semuanya sekaligus.',
   combo:'Prioritas: garis terhapus & combo sebanyak mungkin untuk skor tinggi.'};
 function compute(){
   const {res,pieces}=S;const best=solve(res.board,pieces,MODE);S.best=best;S.step=0;
@@ -366,7 +417,15 @@ function draw(){
     $('#info').innerHTML=`<b>Langkah ${k+1}:</b> taruh blok yang dilingkari ke posisi berwarna.`+
       (n?` Menghapus <b>${parts.join(' + ')}</b>.`:'');
   }else{
-    $('#info').innerHTML=`<b>Hasil akhir</b> setelah semua langkah. Total <b>${best.lines}</b> garis terhapus, sisa <b>${64-emptyCount(best.final)}</b> kotak terisi.`;
+    const ch=findChannels(best.final).sort((a,b)=>b.cells.length-a.cells.length);
+    cx.setLineDash([6,4]);cx.lineWidth=3;cx.strokeStyle='#ffe27a';
+    ch.forEach(k=>k.cells.forEach(([r,c])=>{rr(cx,x0+c*cs+4,y0+r*cs+4,cs-8,cs-8,6);cx.stroke();}));
+    cx.setLineDash([]);
+    let txt=`<b>Hasil akhir</b> setelah semua langkah. ${best.lines} garis terhapus, sisa ${64-emptyCount(best.final)} kotak terisi.`;
+    if(ch.length){const k=ch[0],L=k.cells.length;
+      if(L>=2)txt+=` <br>Celah siap (garis putus-putus): tunggu blok <b>garis ${Math.min(L,5)} ${k.dir==='v'?'tegak':'mendatar'}</b> di ${k.dir==='v'?'kolom':'baris'} ${k.idx+1} untuk menghapus <b>${Math.min(L,5)} garis sekaligus</b>.`;
+      else txt+=` <br><b>${ch.length} garis</b> tinggal kurang 1 kotak (garis putus-putus). Blok berikutnya yang mengisi kotak itu langsung menghapusnya.`;}
+    $('#info').innerHTML=txt;
   }
 }
 $('#cv').addEventListener('click',()=>{if(!S)return;const n=S.best.steps.length;
