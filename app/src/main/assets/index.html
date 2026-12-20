@@ -171,7 +171,7 @@ function detectFromPixels(d,W,H){
   const PG=[emed(0),emed(1),emed(2)];
   const ft=(r,g,b)=>[r-g,g-b,lum(r,g,b)];const FP=ft(...PG);
   // "not page background" = differs in hue or brightness (works for any theme / texture)
-  const notBg=(r,g,b)=>{const f=ft(r,g,b);return Math.hypot(f[0]-FP[0],f[1]-FP[1],f[2]-FP[2])>38;};
+  const notBg=(r,g,b)=>{const f=ft(r,g,b);return Math.hypot(f[0]-FP[0],f[1]-FP[1],f[2]-FP[2])>22;};
   const longest=(arr,thr)=>{let best=[0,-1],s=-1,gap=0;
     for(let i=0;i<=arr.length;i++){const ok=i<arr.length&&arr[i]>thr;
       if(ok){if(s<0)s=i;gap=0;}
