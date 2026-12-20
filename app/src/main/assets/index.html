@@ -25,6 +25,11 @@
   .info{background:#2f1b13;border-radius:12px;padding:10px 12px;font-size:15px;margin-bottom:8px}
   .info b{color:#ffe27a}
   [hidden]{display:none!important}
+  .modes{display:flex;background:#2f1b13;border-radius:12px;padding:4px;gap:4px;margin-top:4px}
+  .modes button{flex:1;border:0;border-radius:9px;min-height:40px;font:700 14px system-ui,sans-serif;
+    background:transparent;color:#f1dcbc;cursor:pointer}
+  .modes button.on{background:#ffd75a;color:#3a2210}
+  .mhint{font-size:12.5px;color:#f1dcbc;margin:6px 2px 8px}
   #closeBtn{display:none;border:0;border-radius:12px;background:#2f1b13;color:#fff7e6;font:700 15px system-ui,sans-serif;
     padding:0 16px;min-height:44px;cursor:pointer}
   .app #closeBtn{display:block}
@@ -46,6 +51,11 @@
   <input type="file" id="shotIn" accept="image/*" hidden>
   <div class="msg" id="msg"></div>
   <div id="out" hidden>
+    <div class="modes" id="modes">
+      <button data-m="clean" type="button">Bersihkan papan</button>
+      <button data-m="combo" type="button">Kejar combo</button>
+    </div>
+    <div class="mhint" id="mhint"></div>
     <div id="warn"></div>
     <div class="tabs" id="tabs"></div>
     <div class="info" id="info"></div>
@@ -104,13 +114,22 @@ function evalBoard(g){
     fits+=ok;}
   return empty*2 - holes*14 - trans*1.2 + fits*10;
 }
+function emptyCount(g){let n=0;for(let i=0;i<64;i++)if(!g[i])n++;return n;}
+function holeCount(g){let h=0;for(let r=0;r<N;r++)for(let c=0;c<N;c++){if(g[r*N+c])continue;
+  const b=(r===0||g[(r-1)*N+c])+(r===N-1||g[(r+1)*N+c])+(c===0||g[r*N+c-1])+(c===N-1||g[r*N+c+1]);
+  if(b>=4)h++;else if(b===3)h+=0.4;}return h;}
 function permutations(n){
   const out=[];const a=[...Array(n).keys()];
   const go=(k)=>{if(k===n){out.push(a.slice());return;}
     for(let i=k;i<n;i++){[a[k],a[i]]=[a[i],a[k]];go(k+1);[a[k],a[i]]=[a[i],a[k]];}};
   go(0);return out;
 }
-function solve(board,pieces){
+function solve(board,pieces,mode){
+  const clean=mode==='clean';
+  // clean: fewest blocks left & no gaps; combo: most lines + combo bonus
+  const leaf=(g,lines,combo)=>clean
+    ? evalBoard(g)+emptyCount(g)*8-holeCount(g)*12+lines*5
+    : lines*60+combo*25+evalBoard(g);
   // pieces: array of shapes (non-empty). Returns best plan.
   const idx=pieces.map((p,i)=>i);
   const seen=new Set();const orders=[];
@@ -121,7 +140,7 @@ function solve(board,pieces){
   let best=null;
   const dfs=(g,order,k,steps,lines,combo)=>{
     if(k===order.length){
-      const sc=lines*60+combo*25+evalBoard(g);
+      const sc=leaf(g,lines,combo);
       if(!best||sc>best.score||(best.placed<k)) best={score:sc,steps:steps.slice(),final:g,placed:k,lines};
       return true;
     }
@@ -134,7 +153,7 @@ function solve(board,pieces){
       steps.pop();
     }
     if(!any){ // dead end: record partial
-      const sc=-100000+k*10000+lines*60+evalBoard(g);
+      const sc=-100000+k*10000+leaf(g,lines,0);
       if(!best||(best.placed<k)||(best.placed===k&&sc>best.score))
         best={score:sc,steps:steps.slice(),final:g,placed:k,lines};
     }
@@ -264,24 +283,37 @@ function readSrc(url){
     if(!pieces.length){$('#msg').textContent='Blok di bawah papan tidak terbaca.';return;}
     $('#msg').textContent='Menghitung…';
     setTimeout(()=>{
-      const best=solve(res.board,pieces);
-      S={img,W,H,res,pieces,map,best,step:0};
-      $('#msg').textContent='';$('#pick').hidden=true;$('#out').hidden=false;
-      const w=$('#warn');
-      if(best.placed<pieces.length){w.className='warn';
-        w.textContent=`Hanya ${best.placed} dari ${pieces.length} blok yang muat. Ini urutan yang paling lama bertahan.`;}
-      else if(pieces.length<3){w.className='warn';
-        w.textContent=`Terbaca ${pieces.length} blok di bawah papan. Kalau di game ada lebih banyak, berarti ada blok yang terlewat.`;}
-      else{w.className='';w.textContent='';}
-      $('#tabs').innerHTML=best.steps.map((s,i)=>`<button data-i="${i}">Langkah ${i+1}</button>`).join('')+
-        (best.steps.length?'<button data-i="-1">Hasil</button>':'');
-      draw();window.scrollTo({top:0,behavior:'smooth'});
+      S={img,W,H,res,pieces,map,best:null,step:0};
+      compute();
+      window.scrollTo({top:0,behavior:'smooth'});
     },30);
   };
   img.onerror=()=>{$('#msg').textContent='Gambar tidak bisa dibuka.';};
   img.src=url;
 }
 
+
+let MODE='clean';try{MODE=localStorage.getItem('bbMode')||'clean';}catch(e){}
+const MH={clean:'Prioritas: sisa blok sesedikit mungkin dan tanpa celah sempit, supaya papan lega untuk blok apa pun.',
+  combo:'Prioritas: garis terhapus & combo sebanyak mungkin untuk skor tinggi.'};
+function compute(){
+  const {res,pieces}=S;const best=solve(res.board,pieces,MODE);S.best=best;S.step=0;
+  document.querySelectorAll('#modes button').forEach(b=>b.classList.toggle('on',b.dataset.m===MODE));
+  $('#mhint').textContent=MH[MODE];
+
+  $('#msg').textContent='';$('#pick').hidden=true;$('#out').hidden=false;
+  const w=$('#warn');
+  if(best.placed<pieces.length){w.className='warn';
+    w.textContent=`Hanya ${best.placed} dari ${pieces.length} blok yang muat. Ini urutan yang paling lama bertahan.`;}
+  else if(pieces.length<3){w.className='warn';
+    w.textContent=`Terbaca ${pieces.length} blok di bawah papan. Kalau di game ada lebih banyak, berarti ada blok yang terlewat.`;}
+  else{w.className='';w.textContent='';}
+  $('#tabs').innerHTML=best.steps.map((s,i)=>`<button data-i="${i}">Langkah ${i+1}</button>`).join('')+
+    (best.steps.length?'<button data-i="-1">Hasil</button>':'');
+  draw();
+}
+$('#modes').addEventListener('click',e=>{const b=e.target.closest('button');if(!b||!S)return;
+  MODE=b.dataset.m;try{localStorage.setItem('bbMode',MODE);}catch(e){}compute();});
 function rr(cx,x,y,w,h,r){cx.beginPath();cx.roundRect?cx.roundRect(x,y,w,h,r):cx.rect(x,y,w,h);}
 
 function draw(){
@@ -334,7 +366,7 @@ function draw(){
     $('#info').innerHTML=`<b>Langkah ${k+1}:</b> taruh blok yang dilingkari ke posisi berwarna.`+
       (n?` Menghapus <b>${parts.join(' + ')}</b>.`:'');
   }else{
-    $('#info').innerHTML=`<b>Hasil akhir</b> setelah semua langkah. Total <b>${best.lines}</b> garis terhapus.`;
+    $('#info').innerHTML=`<b>Hasil akhir</b> setelah semua langkah. Total <b>${best.lines}</b> garis terhapus, sisa <b>${64-emptyCount(best.final)}</b> kotak terisi.`;
   }
 }
 $('#cv').addEventListener('click',()=>{if(!S)return;const n=S.best.steps.length;
